@@ -13,6 +13,7 @@
 #include "core/gl2d.h"
 #include "core/host.h"
 #include "core/machine.h"
+#include "core/png.h"
 #include "core/ui3.h"
 
 namespace {
@@ -116,6 +117,24 @@ FakeHost make_host() {
       "MODE\tMENU\r\n\tS\t1\t2\r\n\tS\t1\t3\r\n\tS\t1\t4\r\n\tS\t1\t5\r\n\tS\t1\t6\r\nMODE\tEND\r\n";
   host.pictures["png/intro"] = picture(160 * 16, 120 * 23);
   return host;
+}
+
+void test_sheet_edges() {
+  // HARD of arrow0.sp2: snow02.tga from (188, 87), 68x11, with the next tile right below.
+  // Scaled up, the sampling stays inside the centers of its own texels.
+  piu::DrawList list;
+  piu::Gl2D gl(list);
+  const float u0 = 188 / 256.0f, v0 = 87 / 256.0f, u1 = 256 / 256.0f, v1 = 98 / 256.0f;
+  gl.tile(7, 256, 256, {0, 11, u0, v0}, {68, 11, u1, v0}, {68, 0, u1, v1}, {0, 0, u0, v1});
+  const piu::Vertex& v = list.vertices()[0];
+  check(near(v.u_min, 188.5f / 256) && near(v.u_max, 255.5f / 256), "a tile is sampled from its first to its last texel");
+  check(near(v.v_min, 87.5f / 256) && near(v.v_max, 97.5f / 256), "the row below a tile does not blend into it");
+  check(near(v.u, u0) && near(v.v, v0), "a tile keeps its texture coordinates");
+  // A transparent texel takes the colour of its visible neighbours; the alpha stays.
+  piu::Pixels p{3, 1, 4, {10, 20, 30, 255, 252, 252, 252, 0, 252, 252, 252, 0}};
+  piu::bleed_transparent(p);
+  check(p.data[4] == 10 && p.data[5] == 20 && p.data[6] == 30 && p.data[7] == 0, "a transparent texel takes its neighbour's colour");
+  check(p.data[8] == 10 && p.data[11] == 0, "two texels deep");
 }
 
 void test_gl2d() {
@@ -768,6 +787,32 @@ void test_auto_play() {
   check(m.state() == 4 || m.state() == 5, "AUTO PLAY: la cancion pasa a resultados");
 }
 
+void test_bezel_window() {
+  // A 40x30 frame, opaque, with a see-through window from (8, 5) to (32, 25) and a soft edge.
+  piu::RgbaImage image;
+  image.width = 40;
+  image.height = 30;
+  image.pixels.assign(40 * 30 * 4, 0);
+  for (int y = 0; y < 30; ++y) {
+    for (int x = 0; x < 40; ++x) {
+      const bool inside = x >= 8 && x < 32 && y >= 5 && y < 25;
+      const bool edge = inside && (x == 8 || y == 5);
+      image.pixels[static_cast<std::size_t>((y * 40 + x) * 4 + 3)] = inside ? (edge ? 120 : 0) : 255;
+    }
+  }
+  const auto hole = piu::find_bezel_hole(image);
+  check(hole && std::fabs(hole->left - 8.0f / 40.0f) < 1e-6f && std::fabs(hole->right - 32.0f / 40.0f) < 1e-6f,
+        "the bezel's window goes from x 8 to 32");
+  check(hole && std::fabs(hole->top - 5.0f / 30.0f) < 1e-6f && std::fabs(hole->bottom - 25.0f / 30.0f) < 1e-6f,
+        "the bezel's window goes from y 5 to 25");
+  // An opaque middle has no window: the CRT then has black bars.
+  for (std::size_t i = 3; i < image.pixels.size(); i += 4) image.pixels[i] = 255;
+  check(!piu::find_bezel_hole(image).has_value(), "no window, no bezel");
+  // A damaged PNG gives nothing.
+  const std::uint8_t junk[8] = {0x89, 'P', 'N', 'G', 0, 0, 0, 0};
+  check(!piu::decode_png(junk, sizeof junk).has_value(), "rejects a damaged PNG");
+}
+
 }  // namespace
 
 int main() {
@@ -788,6 +833,7 @@ int main() {
   test_service_menu();
   test_service_coin();
   test_gl2d();
+  test_sheet_edges();
   test_intro_screen();
   test_ui_text_and_sp2();
   test_bga_alpha_and_truncation();
@@ -795,6 +841,7 @@ int main() {
   test_help_demo_sound();
   test_coins_and_start();
   test_free_play();
+  test_bezel_window();
   if (failures != 0) {
     std::printf("%d fallas\n", failures);
     return EXIT_FAILURE;
